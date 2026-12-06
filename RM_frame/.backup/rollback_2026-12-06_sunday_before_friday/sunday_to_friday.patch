@@ -1,0 +1,346 @@
+--- a/app/chassis.cpp
++++ b/app/chassis.cpp
+@@ -107,6 +107,9 @@
+     if (mode_ == WBRChassis::JUMP) {
+         jumpController();
+     }
++    if (mode_ != WBRChassis::JUMP) {
++        // airborneCheck();
++    }
+ 
+     // 腿部关节力矩控制(映射+关节限位)
+     jointController();
+@@ -133,16 +136,13 @@
+     const float lllr = fdb_.ll * fdb_.lr;
+     for (int i = 0; i < 4; i++) {
+         for (int j = 0; j < 10; j++) {
+-            float k = locomotion_controller_.KK1[i][j] +
+-                      locomotion_controller_.KK2[i][j] * fdb_.ll +
+-                      locomotion_controller_.KK3[i][j] * ll2 +
+-                      locomotion_controller_.KK4[i][j] * fdb_.lr +
+-                      locomotion_controller_.KK5[i][j] * lr2 +
+-                      locomotion_controller_.KK6[i][j] * lllr;
+-            if (i < 2 && j == 2) {
+-                k *= locomotion_controller_.wz_gain;
+-            }
+-            locomotion_controller_.K[i][j] = k;
++            locomotion_controller_.K[i][j] =
++                    locomotion_controller_.KK1[i][j] +
++                    locomotion_controller_.KK2[i][j] * fdb_.ll +
++                    locomotion_controller_.KK3[i][j] * ll2 +
++                    locomotion_controller_.KK4[i][j] * fdb_.lr +
++                    locomotion_controller_.KK5[i][j] * lr2 +
++                    locomotion_controller_.KK6[i][j] * lllr;
+         }
+     }
+ 
+@@ -165,8 +165,7 @@
+                 locomotion_controller_.model_adapt.k *
+                 (predictor_.theta_wr_D1_hat - sensor_.theta_wr_D1);
+     } else {
+-        locomotion_controller_.model_adapt.T_lwl = 0.0f;
+-        locomotion_controller_.model_adapt.T_lwr = 0.0f;
++        // 跳跃中轮离地降速
+     }
+ 
+     // 腿部力矩：运动控制器 + 自适应
+@@ -278,11 +277,11 @@
+     observer_.lr.p_D1.theta_D1 = observer_.Jr.J[1][0] * sensor_.theta_bjr1_D1 +
+                                  observer_.Jr.J[1][1] * sensor_.theta_bjr2_D1;
+ 
+-    // 腿长二阶导 (m/s^2)，供拿起停轮的支持力估计使用；控制周期 1 kHz
+-    observer_.ll_D2 = observer_.ll_D2_filter.update(
+-        (observer_.ll.p_D1.l_D1 - observer_.last_ll_D1) / 1e-3f);
+-    observer_.lr_D2 = observer_.lr_D2_filter.update(
+-        (observer_.lr.p_D1.l_D1 - observer_.last_lr_D1) / 1e-3f);
++    // 地面支持力估计
++    observer_.ll_D2 = observer_.ll_D2_filter.update(observer_.ll.p_D1.l_D1 -
++                                                    observer_.last_ll_D1);
++    observer_.lr_D2 = observer_.lr_D2_filter.update(observer_.lr.p_D1.l_D1 -
++                                                    observer_.last_lr_D1);
+     observer_.last_ll_D1 = observer_.ll.p_D1.l_D1;
+     observer_.last_lr_D1 = observer_.lr.p_D1.l_D1;
+ 
+@@ -404,42 +403,42 @@
+ 
+ void WBRChassis::crawlController(void) {
+     // 这个函数没用，因为下面写的是不基于legcontroller的，也就是不会平衡
+-    // tof_.acquire_lap = 5;
+-    // ref_.l = param_.l_min;
+-    // ref_.ld = param_.l_min;
+-    //
+-    // float wheel_dps = math::radps2dps(ref_.sd_D1 / param_.R_w);
+-    //
+-    // float F_l = leg_controller_.l_pid.calc(param_.l_min, fdb_.l);
+-    // float F_hold;
+-    // if (fdb_.l > param_.l_min) {
+-    //     F_hold = F_l < 0.f ? F_l : 0.f;
+-    // } else {
+-    //     F_hold = (param_.m_b * 0.5f + 0.22f * param_.m_l) * 9.8f + F_l;
+-    // }
+-    // u_.F_bll = F_hold;
+-    // u_.F_blr = F_hold;
+-    // u_.T_bll = 0;
+-    // u_.T_blr = 0;
+-    // jointController();
+-    //
+-    // wml_->method_ = Motor::SPEED;
+-    // wmr_->method_ = Motor::SPEED;
+-    // jml1_->method_ = Motor::TORQUE;
+-    // jml2_->method_ = Motor::TORQUE;
+-    // jmr1_->method_ = Motor::TORQUE;
+-    // jmr2_->method_ = Motor::TORQUE;
+-    // wml_->targetSpeed() = wheel_dps;
+-    // wmr_->targetSpeed() = wheel_dps;
+-    // jml1_->targetTorque() = u_.T_jl1;
+-    // jml2_->targetTorque() = u_.T_jl2;
+-    // jmr1_->targetTorque() = u_.T_jr1;
+-    // jmr2_->targetTorque() = u_.T_jr2;
+-    //
+-    // ref_.sd = fdb_.s;
+-    // ref_.phid = fdb_.phi;
+-    // ref_.phid_D1 = 0;
+-    // ref_.l = param_.l_min;
++    tof_.acquire_lap = 5;
++    ref_.l = param_.l_min;
++    ref_.ld = param_.l_min;
++
++    float wheel_dps = math::radps2dps(ref_.sd_D1 / param_.R_w);
++
++    float F_l = leg_controller_.l_pid.calc(param_.l_min, fdb_.l);
++    float F_hold;
++    if (fdb_.l > param_.l_min) {
++        F_hold = F_l < 0.f ? F_l : 0.f;
++    } else {
++        F_hold = (param_.m_b * 0.5f + 0.22f * param_.m_l) * 9.8f + F_l;
++    }
++    u_.F_bll = F_hold;
++    u_.F_blr = F_hold;
++    u_.T_bll = 0;
++    u_.T_blr = 0;
++    jointController();
++
++    wml_->method_ = Motor::SPEED;
++    wmr_->method_ = Motor::SPEED;
++    jml1_->method_ = Motor::TORQUE;
++    jml2_->method_ = Motor::TORQUE;
++    jmr1_->method_ = Motor::TORQUE;
++    jmr2_->method_ = Motor::TORQUE;
++    wml_->targetSpeed() = wheel_dps;
++    wmr_->targetSpeed() = wheel_dps;
++    jml1_->targetTorque() = u_.T_jl1;
++    jml2_->targetTorque() = u_.T_jl2;
++    jmr1_->targetTorque() = u_.T_jr1;
++    jmr2_->targetTorque() = u_.T_jr2;
++
++    ref_.sd = fdb_.s;
++    ref_.phid = fdb_.phi;
++    ref_.phid_D1 = 0;
++    ref_.l = param_.l_min;
+ }
+ 
+ // 停止状态控制
+@@ -471,13 +470,12 @@
+ 
+ // 跳跃控制
+ void WBRChassis::jumpController(void) {
+-    const uint32_t now = HAL_GetTick();
+-    const float az = imu_->azWorld();
+-
+     if (jump_controller_.stage_ == JumpController_t::JumpStage_e::FINISH) {
+         return;
+     }
+ 
++    const uint32_t now = HAL_GetTick();
++    const float az = imu_->azWorld();
+     const float l_D1 = 0.5f * (observer_.ll.p_D1.l_D1 + observer_.lr.p_D1.l_D1);
+     static uint32_t cnt = 0;
+ 
+@@ -509,25 +507,6 @@
+                    jump_controller_.jump_param_.ext_F;
+         u_.F_blr = -leg_controller_.F_psi + leg_controller_.F_l + leg_controller_.F_g + leg_controller_.F_i +
+                    jump_controller_.jump_param_.ext_F;
+-        const float x_body[10] = {
+-            0.0f, fdb_.s_D1, fdb_.phi, fdb_.phi_D1,
+-            fdb_.theta_b, fdb_.theta_b_D1, fdb_.theta_b, fdb_.theta_b_D1,
+-            fdb_.theta_b, fdb_.theta_b_D1
+-        };
+-        const float xd_body[10] = {
+-            0.0f, fdb_.s_D1, fdb_.phi, fdb_.phi_D1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+-        };
+-        for (int i = 2; i < 4; i++) {
+-            float ui = 0.f;
+-            for (int j = 0; j < 10; j++) {
+-                ui += locomotion_controller_.K[i][j] * (xd_body[j] - x_body[j]);
+-            }
+-            if (i == 2) {
+-                u_.T_bll = ui;
+-            } else {
+-                u_.T_blr = ui;
+-            }
+-        }
+         cnt = (az < -3.f) ? cnt + 1 : 0; // 离地状态机转移
+         if ((now - jump_controller_.tick >= 20 && cnt >= 3) || fdb_.l >= jump_controller_.jump_param_.l_jump || now -
+             jump_controller_.tick >= jump_controller_.jump_param_.t_jump * 1000) {
+@@ -549,18 +528,13 @@
+         tw = math::limit(tw, -jump_controller_.jump_param_.w_T, jump_controller_.jump_param_.w_T);
+         u_.T_lwl = tw;
+         u_.T_lwr = tw;
+-        const float x_body[10] = {
+-            0.0f, fdb_.s_D1, fdb_.phi, fdb_.phi_D1,
+-            fdb_.theta_b, fdb_.theta_b_D1, fdb_.theta_b, fdb_.theta_b_D1,
+-            fdb_.theta_b, fdb_.theta_b_D1
+-        };
+-        const float xd_body[10] = {
++        const float xd_air[10] = {
+             0.0f, fdb_.s_D1, fdb_.phi, fdb_.phi_D1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+         };
+         for (int i = 2; i < 4; i++) {
+             float ui = 0.f;
+             for (int j = 0; j < 10; j++) {
+-                ui += locomotion_controller_.K[i][j] * (xd_body[j] - x_body[j]);
++                ui += locomotion_controller_.K[i][j] * (xd_air[j] - fdb_.x[j]);
+             }
+             if (i == 2) {
+                 u_.T_bll = ui;
+@@ -576,13 +550,6 @@
+             now - jump_controller_.tick >= 1000) {
+             jump_controller_.stage_ = JumpController_t::JumpStage_e::RECOVERY;
+             jump_controller_.tick = now;
+-            // 落地同步
+-            wheelOn(); // ref_.sd = fdb_.s
+-            ref_.phid = fdb_.phi;
+-            ref_.phid_D1 = 0.0f;
+-            // 落地前不启用轮力矩
+-            // u_.T_lwl = 0.0f;
+-            // u_.T_lwr = 0.0f;
+             leg_controller_.l_pid.reset();
+             leg_controller_.psi_ppid.reset();
+             leg_controller_.psi_spid.reset();
+@@ -590,18 +557,19 @@
+     } else if (jump_controller_.stage_ == JumpController_t::JumpStage_e::RECOVERY) {
+         ref_.l = jump_controller_.jump_param_.l_squat;
+         ref_.ld = ref_.l;
++        const float tww = jump_controller_.l_pitch_balance.kp_ * fdb_.theta_b + jump_controller_.l_pitch_balance.kd_ *
++                          fdb_.theta_b_D1;
++        u_.T_lwl = tww;
++        u_.T_lwr = tww;
+         if (now - jump_controller_.tick >= jump_controller_.jump_param_.t_recover * 1000) {
+             jump_controller_.stage_ = JumpController_t::JumpStage_e::STRETCH;
+             jump_controller_.tick = now;
+-            wheelOn();
+-            ref_.phid = fdb_.phi;
+         }
+     } else if (jump_controller_.stage_ == JumpController_t::JumpStage_e::STRETCH) {
+         ref_.l = 0.12f;
+         ref_.ld = ref_.l;
+         if ((fabsf(ref_.l - fdb_.l) < 0.002f && fabsf(az) < 3.0f) || now - jump_controller_.tick >= 1000) {
+             jump_controller_.stage_ = JumpController_t::JumpStage_e::FINISH;
+-            jump_controller_.tick = now;
+             ref_.sd = fdb_.s;
+             ref_.phid = fdb_.phi;
+         }
+@@ -765,6 +733,43 @@
+     }
+ }
+ 
++void WBRChassis::airborneCheck() {
++    const float az = imu_->azWorld();
++    const float l_D1 =
++            0.5f * (observer_.ll.p_D1.l_D1 + observer_.lr.p_D1.l_D1);
++    static int cnt_up = 0;
++    static int cnt_down = 0;
++    static int cnt_settle = 0;
++
++    cnt_up = (az < -airborne_controller_.limit_az) ? cnt_up + 1 : 0;
++    cnt_down = (az > airborne_controller_.limit_az) ? cnt_down + 1 : 0;
++    cnt_settle = (az > -1.0f) ? cnt_settle + 1 : 0;
++
++    if (airborne_controller_.wheel_status_ == AirborneController_t::GROUND) {
++        if (cnt_up >= airborne_controller_.limit_count &&
++            (fabsf(fdb_.l - ref_.l) > 0.02f || l_D1 > 0.5f)) {
++            airborne_controller_.wheel_status_ = AirborneController_t::AIR;
++            cnt_settle = 0;
++            wheelStop();
++        }
++    } else {
++        if (cnt_down >= airborne_controller_.limit_count ||
++            cnt_settle >= static_cast<int>(airborne_controller_.limit_time)) {
++            airborne_controller_.wheel_status_ = AirborneController_t::GROUND;
++            wheelOn();
++        }
++    }
++
++    if (airborne_controller_.wheel_status_ == AirborneController_t::AIR) {
++        wheelStop();
++    }
++}
++
++void WBRChassis::wheelStop() {
++    u_.T_lwl = 0.0f;
++    u_.T_lwr = 0.0f;
++}
++
+ void WBRChassis::wheelOn() {
+     ref_.sd = fdb_.s;
+ }
+--- a/app/chassis.h
++++ b/app/chassis.h
+@@ -138,6 +138,9 @@
+   // 跳跃控制
+   void jumpController(void);
+ 
++  // 离地检测
++  void airborneCheck(void);
++  void wheelStop(void);
+   void wheelOn(void);
+ 
+ public:
+@@ -400,7 +403,6 @@
+     float K[4][10];
+     // 控制向量u
+     float u[4];
+-    float wz_gain = 4.0f;
+ 
+     // 模型自适应力矩补偿
+     struct ModelAdapt_t {
+@@ -457,8 +459,6 @@
+       const float w_T = 0.2f;
+       float ext_F = 4 * g; // 蹬腿额外力
+       const float F_check = 3.f; // 检查力，大于 F_check 判断落地
+-      const float air_az = -6.f; // 落地恢复段
+-      const float w_land_T = 1.f; // 落地恢复段轮力矩上限 N*m
+     }jump_param_;
+ 
+     // PID l_pid_squat = PID(1e3, 0, 1.5e5, 0, 80); <- 沿用正常PID 即可
+@@ -512,6 +512,19 @@
+     const float lean_psi_max = 30.f;
+   } teslean_controller_;
+ 
++  struct AirborneController_t {
++    const int limit_count = 30;
++    const float limit_time = 300.f;
++    const float limit_az = 3.f;
++
++    enum WheelStatus_e {
++      GROUND,
++      AIR
++    }wheel_status_ = GROUND;
++
++
++  } airborne_controller_;
++
+   struct Tof_t {
+     tofsense_f_output_t tof_data;
+     Connect tof_connect = Connect(500);
+--- a/app/control.cpp
++++ b/app/control.cpp
+@@ -62,7 +62,7 @@
+ const float chassis_gyro_speed = -3.0f * PI;
+ const float chassis_spin_rate = 4.5e-3f; // TES自转速度
+ const float gimbal_rate = 6e-4f;
+-const float chassis_yaw_speed_rate = 1e-5f; // origin: 5e-5f;
++const float chassis_yaw_speed_rate = 2e-4f; // origin: 5e-5f;
+ } // namespace rcctrl
+ 
+ // 控制初始化

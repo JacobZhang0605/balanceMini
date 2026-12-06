@@ -1,0 +1,473 @@
+diff --git a/RM_frame/app/chassis.cpp b/RM_frame/app/chassis.cpp
+index fd2f15a..fe72f19 100644
+--- a/RM_frame/app/chassis.cpp
++++ b/RM_frame/app/chassis.cpp
+@@ -193,9 +193,8 @@ void WBRChassis::legController(void) {
+   // 平均腿长pid
+   leg_controller_.F_l = leg_controller_.l_pid.calc(ref_.ld, fdb_.l);
+ 
+-  // 重力前馈和转向惯性前馈
+-  leg_controller_.F_g = leg_controller_.gravity_ff(param_.m_b, param_.m_l);
+-  leg_controller_.F_i = leg_controller_.inertia_ff(fdb_.s_D1, fdb_.phi_D1, ref_.ld, param_.m_b, param_.m_l, param_.R_l);
++  leg_controller_.F_g = (param_.m_b * 0.5f + 0.2f * param_.m_l) * 9.8f;
++  leg_controller_.F_i = (param_.m_b * 0.5f + 0.2f * param_.m_l) * ref_.ld / param_.R_l * fdb_.s_D1 * fdb_.phi_D1;
+ 
+   // 左右腿支持力
+   u_.F_bll = leg_controller_.F_psi + leg_controller_.F_l +
+@@ -379,15 +378,10 @@ void WBRChassis::predictor(void) {
+ 
+ // 处理目标状态
+ void WBRChassis::handleRef(void) {
+-  // 速度目标：限变化幅度 + 限幅
+-  ref_.sd_D1 = math::limit(ref_.sd_D1, fdb_.s_D1 - 0.5f, fdb_.s_D1 + 0.5f);
++  ref_.psid = 0.0f;
++  ref_.sd_D1 = math::limit(ref_.sd_D1, fdb_.s_D1 - 1.0f, fdb_.s_D1 + 1.0f);
+   ref_.sd_D1 = math::limit(ref_.sd_D1, -ref_.sd_D1_max, ref_.sd_D1_max);
+-
+-  // 速度积分出位置参考，并限制避免漂移
+   ref_.sd += ref_.sd_D1 * 1e-3f;
+-  ref_.sd = math::limit(ref_.sd, fdb_.s - 0.2f, fdb_.s + 0.2f);
+-
+-  // 限制wz幅度
+   ref_.wz = math::limit(ref_.wz, -ref_.wz_max, ref_.wz_max);
+   // 陀螺
+   if (mode_ == WBRChassis::TES) {
+@@ -398,9 +392,6 @@ void WBRChassis::handleRef(void) {
+ 
+   // 腿长限幅
+   ref_.l = math::limit(ref_.l, param_.l_min, param_.l_max);
+-  ref_.ld = ref_.l;
+-  // 目标roll为零保持水平
+-  ref_.psid = 0.0f;
+ 
+   // 目标状态向量更新
+   ref_.xd[0] = ref_.sd;
+@@ -414,9 +405,9 @@ void WBRChassis::handleRef(void) {
+ 
+ void WBRChassis::crawlController(void) {
+   tof_.acquire_lap = 5;
+-  const float wheel_dps = math::radps2dps(ref_.sd_D1 / param_.R_w);
++  float wheel_dps = math::radps2dps(ref_.sd_D1 / param_.R_w);
+ 
+-  const float F_hold = leg_controller_.gravity_ff(param_.m_b, param_.m_l) + leg_controller_.l_pid.calc(param_.l_min, fdb_.l);
++  float F_hold = (param_.m_b * 0.5 + 0.2f * param_.m_l) / 9.8f + leg_controller_.l_pid.calc(param_.l_min, fdb_.l);
+   u_.F_bll = F_hold;
+   u_.F_blr = F_hold;
+   u_.T_bll = 0;
+@@ -545,7 +536,7 @@ void WBRChassis::TESController(void) {
+   if (mode_ != WBRChassis::TES) return;
+   // 目标自转角速度由遥控器给定，但是一次过多会疯转
+   const float wz_target = math::limit(tes_controller_.TES_speed, -ref_.wz_max, ref_.wz_max);
+-  ref_.wz += math::limit(wz_target - ref_.wz, -5e-3f, 5e-3f);
++  ref_.wz += math::limit(wz_target - ref_.wz, -0.5f, 0.5f);
+   ref_.wz = math::limit(ref_.wz, -ref_.wz_max, ref_.wz_max);
+ }
+ 
+@@ -553,9 +544,8 @@ WBRChassis::LegState_t WBRChassis::LegModel_t::legFkine(
+     LegState::q_t q, const float& l_1a, const float& l_1u, const float& l_2a,
+     const float& l_2u, const float k_xe[6], const float k_ye[6]) {
+   WBRChassis::LegState_t state;
+-  // 思路：两个电机角推导末端的极坐标位置
+-  const float phi1 = q.phi1;
+-  const float phi2 = q.phi2;
++  float phi1 = q.phi1;
++  float phi2 = q.phi2;
+ 
+   state.q.phi1 = phi1;
+   state.q.phi2 = phi2;
+@@ -659,16 +649,6 @@ WBRChassis::LegJacob_t WBRChassis::LegModel_t::legJacob(LegState_t state,
+   return jacob;
+ }
+ 
+-float WBRChassis::LegController_t::gravity_ff(const float& m_b, const float& m_l) {
+-  return (m_b * 0.5f + 0.2f * m_l) * 9.8f; // 0.2 是转化到竖直面的质量比例，鉴于腿在动不是定植，估计以下
+-}
+-
+-float WBRChassis::LegController_t::inertia_ff(const float& s_D1,const float& phi_D1,
+-                                              const float& l, const float& m_b,
+-                                              const float& m_l,const float& R_l) {
+-  return (m_b * 0.5f + 0.2f * m_l) * l / R_l * s_D1 * phi_D1; // 科里奥利力，质心高度约等于虚拟腿长，Rl差分腿部
+-}
+-
+ // TOF处理
+ void WBRChassis::Tof_t::handle(void) {
+   if (HAL_GetTick() % acquire_lap == 0) {
+@@ -684,6 +664,15 @@ void WBRChassis::Tof_t::handle(void) {
+   }
+ }
+ 
++void WBRChassis::offset() {
++  const float jrad = param_.joint_reference_angle_deg;
++  constexpr float rad2deg = 180 / M_PI;
++  param_.joint_encoder_offset_deg[0] += - sensor_.theta_bjl1 * rad2deg - (360 - jrad);
++  param_.joint_encoder_offset_deg[1] +=   sensor_.theta_bjl2 * rad2deg - jrad;
++  param_.joint_encoder_offset_deg[2] +=   sensor_.theta_bjr1 * rad2deg - jrad;
++  param_.joint_encoder_offset_deg[3] += - sensor_.theta_bjr2 * rad2deg - (360 - jrad);
++}
++
+ void WBRChassis::disable(void) {
+   mode_ = WBRChassis::STOP;
+ }
+diff --git a/RM_frame/app/chassis.h b/RM_frame/app/chassis.h
+index 3d3e3a0..cbb418f 100644
+--- a/RM_frame/app/chassis.h
++++ b/RM_frame/app/chassis.h
+@@ -207,104 +207,108 @@ public:
+     float pitch_bias = 0;
+     float roll_bias = 0;
+     // 腿长极限-m
+-    float l_min = 0.05f; // ok
++    float l_min = 0.07f; // ok
+     float l_max = 0.20f; // ok
+ 
+ 
+     float joint_encoder_offset_deg[4] = {
+-        -39.9567146f, -56.4140282f, 11.3706808f, 27.4105339f
++        -110.f, -50.4140282f, 13.3706808f, 30.4105339f
+     };
+     const float joint_reference_angle_deg = 210.f;
+   } param_;
+ 
++  void offset();
++
+   // 状态空间模型
+   struct Model_t {
+     // A矩阵多项式拟合系数(i=2,4,6,8,10;j=5,7,9)
+     float KA1[5][3] = {
+-        -7.40, -7.40, -0.00,
+-        -1.21, 1.21, -0.00,
+-        314.83, 7.12, -0.00,
+-        7.12, 314.83, -0.00,
+-        1.16, 1.16, -12.68,
+-    };
++      -6.27,-6.27,-0.00,
++      -2.08,2.08,-0.00,
++      152.62,-12.42,-0.00,
++      -12.42,152.62,-0.00,
++      -1.29,-1.29,4.33,
++      };
+     float KA2[5][3] = {
+-        -51.77, 22.64, 0.00,
+-        -22.73, 8.10, 0.00,
+-        -2067.25, -306.30, 0.00,
+-        0.76, 22.10, 0.00,
+-        74.71, -14.39, -0.00,
+-    };
++      -18.51,3.41,0.00,
++      -7.68,1.40,0.00,
++      -499.12,38.01,0.00,
++      -14.39,3.06,0.00,
++      -5.76,0.95,0.00,
++      };
+     float KA3[5][3] = {
+-        112.96, -65.06, -0.00,
+-        54.68, -24.25, -0.00,
+-        4805.90, 1174.32, -0.00,
+-        -41.48, -68.77, -0.00,
+-        -200.10, 40.39, 0.00,
+-    };
++      18.29,-3.80,-0.00,
++      7.85,-1.61,-0.00,
++      574.56,-42.33,-0.00,
++      10.53,-2.67,-0.00,
++      5.86,-1.05,-0.00,
++      };
+     float KA4[5][3] = {
+-        22.64, -51.77, 0.00,
+-        -8.10, 22.73, 0.00,
+-        22.10, 0.76, 0.00,
+-        -306.30, -2067.25, 0.00,
+-        -14.39, 74.71, -0.00,
+-    };
++      3.41,-18.51,0.00,
++      -1.40,7.68,0.00,
++      3.06,-14.39,0.00,
++      38.01,-499.12,0.00,
++      0.95,-5.76,0.00,
++      };
+     float KA5[5][3] = {
+-        -65.06, 112.96, 0.00,
+-        24.25, -54.68, 0.00,
+-        -68.77, -41.48, 0.00,
+-        1174.32, 4805.90, 0.00,
+-        40.39, -200.10, 0.00,
+-    };
++      -3.80,18.29,0.00,
++      1.61,-7.85,0.00,
++      -2.67,10.53,0.00,
++      -42.33,574.56,0.00,
++      -1.05,5.86,-0.00,
++      };
+     float KA6[5][3] = {
+-        3.12, 3.12, -0.00,
+-        -4.17, 4.17, -0.00,
+-        14.43, -18.80, -0.00,
+-        -18.80, 14.43, -0.00,
+-        -2.10, -2.10, 0.00,
+-    };
++      0.85,0.85,-0.00,
++      -0.55,0.55,-0.00,
++      -1.83,12.28,-0.00,
++      12.28,-1.83,-0.00,
++      0.24,0.24,-0.00,
++      };
++
+     // B矩阵多项式拟合系数(i=2,4,6,8,10;j=1,2,3,4)
+     float KB1[5][4] = {
+-        39.78, 39.78, -16.24, -16.24,
+-        -119.44, 119.44, -4.23, 4.23,
+-        -1160.85, 20.14, 524.63, -6.67,
+-        20.14, -1160.85, -6.67, 524.63,
+-        3.60, 3.60, -224.41, -224.41,
+-    };
++      28.92,28.92,-8.15,-8.15,
++      -122.08,122.08,-3.08,3.08,
++      -350.05,-27.54,126.20,-11.27,
++      -27.54,-350.05,-11.27,126.20,
++      0.31,0.31,-231.70,-231.70,
++      };
+     float KB2[5][4] = {
+-        -69.21, 10.07, 83.82, 21.92,
+-        -8.66, 3.72, 22.00, 7.73,
+-        10543.92, -183.60, -5423.93, -236.53,
+-        -233.68, 11.90, 149.24, 19.33,
+-        -98.49, -6.25, 8.66, -14.13,
+-    };
++      -6.69,7.09,25.12,1.81,
++      -2.27,2.90,10.01,0.74,
++      1385.31,79.04,-615.48,20.35,
++      -16.50,6.32,28.85,1.59,
++      1.19,1.97,5.12,0.50,
++      };
+     float KB3[5][4] = {
+-        181.17, -40.24, -158.84, -48.55,
+-        24.10, -15.37, -40.12, -17.68,
+-        -28881.73, 736.23, 15282.21, 865.10,
+-        740.39, -45.61, -406.51, -48.57,
+-        332.12, 24.96, -95.36, 30.17,
+-    };
++      10.61,-7.46,-27.93,-1.37,
++      3.99,-3.16,-11.53,-0.58,
++      -1732.72,-83.07,824.73,-15.22,
++      19.75,-5.28,-27.34,-1.02,
++      -0.92,-2.07,-5.38,-0.38,
++      };
+     float KB4[5][4] = {
+-        10.07, -69.21, 21.92, 83.82,
+-        -3.72, 8.66, -7.73, -22.00,
+-        11.90, -233.68, 19.33, 149.24,
+-        -183.60, 10543.92, -236.53, -5423.93,
+-        -6.25, -98.49, -14.13, 8.66,
+-    };
++      7.09,-6.69,1.81,25.12,
++      -2.90,2.27,-0.74,-10.01,
++      6.32,-16.50,1.59,28.85,
++      79.04,1385.31,20.35,-615.48,
++      1.97,1.19,0.50,5.12,
++      };
+     float KB5[5][4] = {
+-        -40.24, 181.17, -48.55, -158.84,
+-        15.37, -24.10, 17.68, 40.12,
+-        -45.61, 740.39, -48.57, -406.51,
+-        736.23, -28881.73, 865.10, 15282.21,
+-        24.96, 332.12, 30.17, -95.36,
+-    };
++      -7.46,10.61,-1.37,-27.93,
++      3.16,-3.99,0.58,11.53,
++      -5.28,19.75,-1.02,-27.34,
++      -83.07,-1732.72,-15.22,824.73,
++      -2.07,-0.92,-0.38,-5.38,
++      };
+     float KB6[5][4] = {
+-        33.50, 33.50, -37.89, -37.89,
+-        -13.91, 13.91, 11.58, -11.58,
+-        31.67, -79.51, -19.61, 73.49,
+-        -79.51, 31.67, 73.49, -19.61,
+-        -22.54, -22.54, 25.49, 25.49,
+-    };
++      0.27,0.27,-1.80,-1.80,
++      -0.49,0.49,0.69,-0.69,
++      -4.60,7.91,-2.23,-19.91,
++      7.91,-4.60,-19.91,-2.23,
++      0.07,0.07,-0.50,-0.50,
++      };
++
+ 
+     float A[10][10] = {
+         0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+@@ -319,8 +323,18 @@ public:
+   // 腿部模型
+   struct LegModel_t {
+     // 腿部正运动学多项式拟合参数
+-    float k_xe[6] = {0, -0.1481f, 0.1481f, 0.0194f, -0.0194f, 0};
+-    float k_ye[6] = {0.5824f, -0.1240f, -0.1240, 3.78e-3f, 3.78e-3f, 2.01e-2f};
++    float k_xe[6] = {0.0000,
++   -0.1481,
++    0.1481,
++    0.0194,
++   -0.0194,
++    0.0000};
++    float k_ye[6] = {0.5824,
++   -0.1240,
++   -0.1240,
++    0.0038,
++    0.0038,
++    0.0201};
+     // 腿部正运动学
+     LegState_t legFkine(LegState::q_t q, const float& l_1a, const float& l_1u,
+                         const float& l_2a, const float& l_2u,
+@@ -336,43 +350,43 @@ public:
+ 
+   // 运动控制器
+   struct LocomotionController_t {
+-    // Q=diag([1e3,1e4,3e3,1e2,1e4,1e3,1e4,1e3,1e4,10]), R=diag([50,50,100,100])
+     float KK1[4][10] = {
+-        -2.71, -10.07, -1.74, -0.34, -18.50, -4.27, -4.49, -0.01, -3.73, -0.41,
+-        -2.71, -10.07, 1.74, 0.34, -4.49, -0.01, -18.50, -4.27, -3.73, -0.41,
+-        1.13, 4.04, -3.67, -0.71, 5.49, 1.17, 1.93, 0.16, -6.53, -0.22,
+-        1.13, 4.04, 3.67, 0.71, 1.93, 0.16, 5.49, 1.17, -6.53, -0.22,
+-    };
++      -1.67,-2.01,-0.96,-0.49,-3.99,-0.91,-1.68,-0.08,-0.53,-0.20,
++      -1.67,-2.01,0.96,0.49,-1.68,-0.08,-3.99,-0.91,-0.53,-0.20,
++      0.54,0.62,-1.62,-0.82,2.43,0.74,-0.40,-0.29,-2.78,-0.98,
++      0.54,0.62,1.62,0.82,-0.40,-0.29,2.43,0.74,-2.78,-0.98,
++      };
+     float KK2[4][10] = {
+-        -19.37, -69.05, -0.83, 0.45, -127.06, -12.98, -28.83, -4.60, 15.85, 0.05,
+-        15.52, 57.71, 2.76, 1.09, -38.21, -7.03, 67.46, 2.36, 3.79, 1.90,
+-        2.19, 8.18, 5.76, 0.89, 20.60, 0.78, 5.00, 1.20, -14.52, -0.48,
+-        -8.29, -30.38, 4.95, 0.78, -24.72, -4.01, -24.98, -1.23, 10.27, -0.03,
+-    };
++      -2.33,-2.73,-1.94,-0.86,-11.82,-1.64,1.56,-0.63,1.69,0.61,
++      2.01,2.37,-0.16,0.01,-10.54,-2.49,7.68,0.62,0.62,0.24,
++      6.64,8.25,2.21,1.05,13.88,1.45,6.37,1.28,-1.52,-0.52,
++      -9.03,-11.02,-1.81,-0.86,-18.83,-2.81,-9.84,-1.64,1.19,0.40,
++      };
+     float KK3[4][10] = {
+-        47.33, 171.23, 15.70, 7.65, 11.31, -37.86, 204.01, 24.13, -23.00, 1.97,
+-        -15.70, -57.34, -4.74, -2.07, 157.84, 11.75, -148.41, -6.09, -2.23, -2.64,
+-        -14.47, -52.20, -11.96, -3.17, -21.50, 5.23, -60.81, -8.04, 28.70, 0.24,
+-        9.74, 33.94, -9.28, -0.54, -25.75, -2.39, 46.54, 1.45, -14.74, 0.06,
+-    };
++      4.74,5.67,2.22,1.04,7.36,-1.47,3.72,1.62,-2.21,-0.78,
++      -0.44,-0.39,0.13,-0.03,9.77,0.82,-6.35,-0.48,-0.74,-0.28,
++      -6.79,-7.89,-2.58,-1.31,0.63,3.91,-11.75,-2.38,1.99,0.68,
++      8.54,9.87,2.04,1.06,4.64,-2.05,15.05,2.77,-1.53,-0.51,
++      };
+     float KK4[4][10] = {
+-        15.52, 57.71, -2.76, -1.09, 67.46, 2.36, -38.21, -7.03, 3.79, 1.90,
+-        -19.37, -69.05, 0.83, -0.45, -28.83, -4.60, -127.06, -12.98, 15.85, 0.05,
+-        -8.29, -30.38, -4.95, -0.78, -24.98, -1.23, -24.72, -4.01, 10.27, -0.03,
+-        2.19, 8.18, -5.76, -0.89, 5.00, 1.20, 20.60, 0.78, -14.52, -0.48,
+-    };
++      2.01,2.37,0.16,-0.01,7.68,0.62,-10.54,-2.49,0.62,0.24,
++      -2.33,-2.73,1.94,0.86,1.56,-0.63,-11.82,-1.64,1.69,0.61,
++      -9.03,-11.02,1.81,0.86,-9.84,-1.64,-18.83,-2.81,1.19,0.40,
++      6.64,8.25,-2.21,-1.05,6.37,1.28,13.88,1.45,-1.52,-0.52,
++      };
+     float KK5[4][10] = {
+-        -15.70, -57.34, 4.74, 2.07, -148.41, -6.09, 157.84, 11.75, -2.23, -2.64,
+-        47.33, 171.23, -15.70, -7.65, 204.01, 24.13, 11.31, -37.86, -23.00, 1.97,
+-        9.74, 33.94, 9.28, 0.54, 46.54, 1.45, -25.75, -2.39, -14.74, 0.06,
+-        -14.47, -52.20, 11.96, 3.17, -60.81, -8.04, -21.50, 5.23, 28.70, 0.24,
+-    };
++      -0.44,-0.39,-0.13,0.03,-6.35,-0.48,9.77,0.82,-0.74,-0.28,
++      4.74,5.67,-2.22,-1.04,3.72,1.62,7.36,-1.47,-2.21,-0.78,
++      8.54,9.87,-2.04,-1.06,15.05,2.77,4.64,-2.05,-1.53,-0.51,
++      -6.79,-7.89,2.58,1.31,-11.75,-2.38,0.63,3.91,1.99,0.68,
++      };
+     float KK6[4][10] = {
+-        -22.44, -92.97, -19.64, -9.51, 188.30, 29.30, -303.59, -52.10, -13.43, -3.17,
+-        -22.44, -92.97, 19.64, 9.51, -303.59, -52.10, 188.30, 29.30, -13.43, -3.17,
+-        17.83, 67.03, 3.49, 2.06, -0.64, -2.78, 105.53, 14.22, -3.58, 0.97,
+-        17.83, 67.03, -3.49, -2.06, 105.53, 14.22, -0.64, -2.78, -3.58, 0.97,
+-    };
++      -3.94,-5.86,0.08,0.02,-2.38,-0.31,-8.24,-2.27,0.01,-0.03,
++      -3.94,-5.86,-0.08,-0.02,-8.24,-2.27,-2.38,-0.31,0.01,-0.03,
++      1.33,1.61,0.34,0.23,-9.40,-4.85,11.41,4.73,0.01,0.01,
++      1.33,1.61,-0.34,-0.23,11.41,4.73,-9.40,-4.85,0.01,0.01,
++      };
++
+ 
+     // 状态反馈矩阵K
+     float K[4][10];
+@@ -396,11 +410,6 @@ public:
+     float F_psi = 0, F_l = 0, F_g = 0, F_i = 0; // 腿部支持力分量，左腿+++—，右腿-+++
+     float k_F_psi = 1.0f; // 维持roll的力分量比例
+ 
+-    // 腿部支撑力重力补偿前馈
+-    float gravity_ff(const float& m_b, const float& m_l);
+-    // 腿部支撑力侧向惯性力矩补偿前馈
+-    float inertia_ff(const float& s_D1, const float& phi_D1, const float& l,
+-                     const float& m_b, const float& m_l, const float& R_l);
+   } leg_controller_;
+ 
+   // 跳跃控制器
+@@ -460,7 +469,7 @@ public:
+   } crawl_controller_;
+ 
+     struct TESController_t {
+-        float TES_speed = 0; // 目标自转角速度(rad/s)
++        float TES_speed = 7; // 目标自转角速度(rad/s)
+     } tes_controller_;
+ 
+   struct Tof_t {
+diff --git a/RM_frame/app/control.cpp b/RM_frame/app/control.cpp
+index c2e0fa6..92ae6a6 100644
+--- a/RM_frame/app/control.cpp
++++ b/RM_frame/app/control.cpp
+@@ -145,7 +145,6 @@ bool robotStartup(void) {
+   return true;
+ }
+ 
+-// 遥控器死区：滤掉摇杆/拨轮中位的零点偏差，避免 upup 时目标速度不为零
+ static int16_t rcDeadzone(int16_t v, int16_t band) {
+   return (v > -band && v < band) ? 0 : v;
+ }
+@@ -163,27 +162,28 @@ void robotControl(void) {
+   else if (rc.switch_.l == RC::UP && rc.switch_.r == RC::UP) {
+     chassis.mode_ = WBRChassis::DIRECT;
+     chassis.targetS_D1() =
+-        rcDeadzone(rc.channel_.r_col, 15) * rcctrl::chassis_speed_rate;
++        rcDeadzone(rc.channel_.r_col, 100) * rcctrl::chassis_speed_rate;
+     chassis.targetPhi() -=
+-        rcDeadzone(rc.channel_.l_row, 15) * rcctrl::chassis_yaw_speed_rate;
+-    chassis.targetL() -=
+-        rcDeadzone(rc.channel_.dial_wheel, 10) * rcctrl::leg_length_rate;
++        rcDeadzone(rc.channel_.r_row, 100) * rcctrl::chassis_yaw_speed_rate;
++   // chassis.targetL() -=
++     //   rcDeadzone(rc.channel_.l_col, 100) * rcctrl::leg_length_rate;
+   }
+   // 遥控器挡位左中右上
+   // jump！！
+-  else if (rc.switch_.l == RC::MID && rc.switch_.r == RC::UP && (rc.switch_.l != last_rc_switch.l || rc.switch_.r != last_rc_switch.r)) {
+-    chassis.mode_ = WBRChassis::JUMP;
++  else if (rc.switch_.l == RC::MID && rc.switch_.r == RC::UP ) {
++    chassis.mode_ = WBRChassis::STOP;
++    //chassis.offset();
+   }
+   // 遥控器挡位左下右上
+   // retreat！！
+   else if (rc.switch_.l == RC::DOWN && rc.switch_.r == RC::UP) {
+     chassis.mode_ = WBRChassis::DIRECT;
+     chassis.targetS_D1() =
+-        rcDeadzone(rc.channel_.r_col, 100) * rcctrl::chassis_speed_rate;
++        - rcDeadzone(rc.channel_.r_col, 100) * rcctrl::chassis_speed_rate;
+     chassis.targetPhi() -=
+         rcDeadzone(rc.channel_.l_row, 100) * rcctrl::chassis_yaw_speed_rate;
+-    chassis.targetL() -=
+-        rcDeadzone(rc.channel_.dial_wheel, 100) * rcctrl::leg_length_rate;
++    chassis.targetL() +=
++      rcDeadzone(rc.channel_.l_col, 100) * rcctrl::leg_length_rate;
+   }
+   // 遥控器挡位左上右中
+   // crawl！！
+@@ -197,7 +197,7 @@ void robotControl(void) {
+   else if (rc.switch_.l == RC::MID && rc.switch_.r == RC::MID) {
+     chassis.mode_ = WBRChassis::TES;
+     chassis.targetTesWz() = -rcDeadzone(rc.channel_.l_row, 100) * rcctrl::chassis_spin_rate;
+-    chassis.targetL() -= rcDeadzone(rc.channel_.dial_wheel, 100) * rcctrl::leg_length_rate;
++    chassis.targetL() += rcDeadzone(rc.channel_.l_col, 100) * rcctrl::leg_length_rate;
+   }
+   // 遥控器挡位左下右中，这个和失能差不多
+   else if (rc.switch_.l == RC::DOWN && rc.switch_.r == RC::MID) {
